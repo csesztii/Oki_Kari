@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
+<title>Oki Kari</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+  canvas#canvas {
+    position: absolute; inset: 0; width: 100% !important; height: 100% !important;
+    display: block; border: 0; background: #000; outline: none;
+  }
+  #loader {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 18px;
+    color: #f4efe6; font: 16px/1.4 "Trebuchet MS", system-ui, sans-serif; z-index: 10;
+    background: #000;
+  }
+  #loader[hidden] { display: none; }
+  .bar { width: min(320px, 70vw); height: 8px; border-radius: 4px; background: #2a2a2a; overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: #e74c3c; transition: width .2s; }
+</style>
+</head>
+<body>
+<div id="loader">
+  <div id="msg">Loading…</div>
+  <div class="bar"><div id="progress"></div></div>
+</div>
+<canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+
+<script src="my_game_files.js"></script>
+<script>
+(function () {
+  var SAVE_DIR = "/home/web_user/saved_games";
+  var loader = document.getElementById("loader");
+  var msgEl = document.getElementById("msg");
+  var barEl = document.getElementById("progress");
+  var canvas = document.getElementById("canvas");
+  var gameFile = "";
+  var exited = false;
+
+  function setMsg(text, pct) {
+    msgEl.textContent = text;
+    if (pct != null) barEl.style.width = pct + "%";
+  }
+
+  // --- Leaving the game: tell the landing page (when embedded) or navigate back.
+  function leaveGame() {
+    if (exited) return;
+    exited = true;
+    try { Module.FS_syncfs(false, function () {}); } catch (e) {}
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: "okikari:exit" }, "*");
+    } else {
+      window.location.href = "../";
+    }
+  }
+
+  function isExitError(err) {
+    if (!err) return false;
+    if (err.name === "ExitStatus") return true;
+    if (err === "unwind") return false;
+    var m = String(err.message || err);
+    return m.indexOf("Program terminated with exit(") !== -1;
+  }
+
+  // QuitGame() in AGS calls exit(), which Emscripten implements by throwing
+  // an ExitStatus. Catch it here instead of letting it surface as an error.
+  window.addEventListener("error", function (e) {
+    if (isExitError(e.error) || isExitError(e.message)) {
+      e.preventDefault();
+      leaveGame();
+    }
+  });
+  window.addEventListener("unhandledrejection", function (e) {
+    if (isExitError(e.reason)) {
+      e.preventDefault();
+      leaveGame();
+    }
+  });
+
+  // Keep focus on the game so keyboard input works.
+  canvas.addEventListener("mouseenter", function () { window.focus(); });
+  canvas.addEventListener("click", function () { window.focus(); });
+  window.addEventListener("load", function () { window.focus(); });
+
+  function loadFiles(done) {
+    var i = 0;
+    (function next() {
+      if (i >= gamefiles.length) return done();
+      var name = gamefiles[i];
+      var xhr = new XMLHttpRequest();
+      xhr.open("GET", encodeURI(name), true);
+      xhr.responseType = "arraybuffer";
+      xhr.onprogress = function (e) {
+        if (e.lengthComputable) {
+          var filePct = e.loaded / e.total;
+          setMsg("Loading " + name + "…", Math.round(((i + filePct) / gamefiles.length) * 100));
+        }
+      };
+      xhr.onload = function () {
+        if (xhr.status >= 400 || !xhr.response) {
+          setMsg("Could not load " + name + " (" + xhr.status + ")");
+          return;
+        }
+        Module.FS_createDataFile("/", name, new Uint8Array(xhr.response), true, true, true);
+        i++;
+        setMsg("Loading…", Math.round((i / gamefiles.length) * 100));
+        next();
+      };
+      xhr.onerror = function () { setMsg("Network error while loading " + name); };
+      xhr.send(null);
+    })();
+  }
+
+  function startGame() {
+    for (var i = 0; i < gamefiles.length; i++) {
+      var f = gamefiles[i];
+      if (f !== "winsetup.exe" && (f.endsWith(".exe") || f.endsWith(".ags"))) { gameFile = f; break; }
+    }
+    Module.FS_mkdir(SAVE_DIR);
+    Module.FS_mount(IDBFS, {}, SAVE_DIR);
+    Module.FS_syncfs(true, function () {
+      loadFiles(function () {
+        loader.hidden = true;
+        canvas.focus();
+        Module.callMain(["/" + gameFile, "--windowed"]);
+      });
+    });
+  }
+
+  // Match the canvas backbuffer to the game's graphics mode on resize.
+  var resizeTimer = 0;
+  window.addEventListener("resize", function () {
+    if (!gameFile || exited) return;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {
+      var w = Module._ext_gfxmode_get_width(), h = Module._ext_gfxmode_get_height();
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w; canvas.height = h;
+        canvas.style.width = w + "px"; canvas.style.height = h + "px";
+        canvas.dispatchEvent(new Event("resize"));
+      }
+    }, 200);
+  }, true);
+  window.addEventListener("orientationchange", function () {
+    canvas.dispatchEvent(new Event("resize"));
+  });
+
+  canvas.addEventListener("webglcontextlost", function (e) {
+    e.preventDefault();
+    alert("WebGL context lost. Please reload the page.");
+  }, false);
+
+  window.Module = {
+    arguments: [],
+    preRun: [],
+    postRun: [startGame],
+    canvas: canvas,
+    onExit: function () { leaveGame(); },
+    print: function () { console.log(Array.prototype.join.call(arguments, " ")); },
+    printErr: function () { console.error(Array.prototype.join.call(arguments, " ")); },
+    setStatus: function (t) { if (t) setMsg(t); },
+    totalDependencies: 0,
+    monitorRunDependencies: function (left) {
+      this.totalDependencies = Math.max(this.totalDependencies, left);
+      if (left) setMsg("Preparing… (" + (this.totalDependencies - left) + "/" + this.totalDependencies + ")");
+    }
+  };
+})();
+</script>
+<script src="ags.js" async></script>
+</body>
+</html>

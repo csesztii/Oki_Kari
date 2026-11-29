@@ -1,0 +1,1 @@
+var gamefiles = ['audio.vox', 'Oki Kari.ags', 'acsetup.cfg'];
