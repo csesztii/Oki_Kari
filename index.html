@@ -133,6 +133,14 @@
     frame.addEventListener("load", function () { frame.focus(); });
     layer.appendChild(frame);
     document.body.classList.add("playing");
+
+    // Go fullscreen right away (allowed because this runs inside the click).
+    // Esc leaves fullscreen; the game keeps running in the browser window.
+    if (layer.requestFullscreen) {
+      layer.requestFullscreen().catch(function () {});
+    } else if (layer.webkitRequestFullscreen) {
+      layer.webkitRequestFullscreen();
+    }
   }
 
   function stopGame() {
@@ -140,6 +148,11 @@
     // so pressing Play again starts a fresh instance.
     layer.innerHTML = "";
     document.body.classList.remove("playing");
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(function () {});
+    } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+      document.webkitExitFullscreen();
+    }
     playBtn.focus();
   }
 
